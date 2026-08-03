@@ -1,94 +1,85 @@
 from datetime import datetime, timezone
 
-from werkzeug.security import check_password_hash, generate_password_hash
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    mapped_column,
+    relationship,
+)
 
-from app.extensions import db
+
+class Base(DeclarativeBase):
+    pass
 
 
-class User(db.Model):
+class User(Base):
     __tablename__ = "users"
 
-    id = db.Column(
-        db.Integer,
-        primary_key=True
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
     )
 
-    email = db.Column(
-        db.String(255),
+    email: Mapped[str] = mapped_column(
+        String(255),
         unique=True,
-        nullable=False
+        nullable=False,
+        index=True,
     )
 
-    password_hash = db.Column(
-        db.String(255),
-        nullable=False
+    password_hash: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
     )
 
-    advertisements = db.relationship(
-        "Advertisement",
+    advertisements: Mapped[
+        list["Advertisement"]
+    ] = relationship(
         back_populates="owner",
-        cascade="all, delete-orphan"
+        cascade="all, delete-orphan",
     )
 
-    def set_password(self, password):
-        self.password_hash = generate_password_hash(password)
 
-    def check_password(self, password):
-        return check_password_hash(
-            self.password_hash,
-            password
-        )
-
-    def to_dict(self):
-        return {
-            "id": self.id,
-            "email": self.email
-        }
-
-
-class Advertisement(db.Model):
+class Advertisement(Base):
     __tablename__ = "advertisements"
 
-    id = db.Column(
-        db.Integer,
-        primary_key=True
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
     )
 
-    title = db.Column(
-        db.String(200),
-        nullable=False
+    title: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
     )
 
-    description = db.Column(
-        db.Text,
-        nullable=False
+    description: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
     )
 
-    created_at = db.Column(
-        db.DateTime(timezone=True),
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
-        nullable=False
+        nullable=False,
     )
 
-    owner_id = db.Column(
-        db.Integer,
-        db.ForeignKey("users.id"),
-        nullable=False
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "users.id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+        index=True,
     )
 
-    owner = db.relationship(
-        "User",
-        back_populates="advertisements"
+    owner: Mapped[User] = relationship(
+        back_populates="advertisements",
     )
-
-    def to_dict(self):
-        return {
-            "id": self.id,
-            "title": self.title,
-            "description": self.description,
-            "created_at": self.created_at.isoformat(),
-            "owner": {
-                "id": self.owner.id,
-                "email": self.owner.email
-            }
-        }

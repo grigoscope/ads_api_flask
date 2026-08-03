@@ -2,7 +2,10 @@
 venv/
 __pycache__/
 *.pyc
-instance/
+*.pyo
+.env
+data/
+*.db
 .idea/
 .vscode/
-.env
+.pytest_cache/

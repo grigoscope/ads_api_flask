@@ -1,101 +1,189 @@
-from flask import Blueprint, jsonify, request
-from flask_jwt_extended import create_access_token
+from aiohttp import web
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from app.extensions import db
+from app.exceptions import APIError
+from app.keys import (
+    CONFIG_KEY,
+    SESSION_FACTORY_KEY,
+)
 from app.models import User
-
-
-auth_bp = Blueprint(
-    "auth",
-    __name__,
-    url_prefix="/auth"
+from app.utils.request_data import read_json
+from app.utils.responses import json_response
+from app.utils.security import (
+    check_password,
+    create_access_token,
+    hash_password,
 )
 
 
-@auth_bp.post("/register")
-def register():
-    data = request.get_json(silent=True)
+routes = web.RouteTableDef()
 
-    if not isinstance(data, dict):
-        return jsonify({
-            "error": "Тело запроса должно содержать JSON"
-        }), 400
 
-    email = data.get("email")
-    password = data.get("password")
+def validate_email(
+    email: object,
+) -> str:
+    if not isinstance(email, str):
+        raise APIError(
+            "Необходимо указать почту"
+        )
 
-    if not isinstance(email, str) or not email.strip():
-        return jsonify({
-            "error": "Необходимо указать почту"
-        }), 400
+    normalized_email = email.strip().lower()
 
-    if not isinstance(password, str) or not password:
-        return jsonify({
-            "error": "Необходимо указать пароль"
-        }), 400
+    if not normalized_email:
+        raise APIError(
+            "Необходимо указать почту"
+        )
 
-    email = email.strip().lower()
+    if "@" not in normalized_email:
+        raise APIError(
+            "Указана некорректная почта"
+        )
+
+    return normalized_email
+
+
+def validate_password(
+    password: object,
+) -> str:
+    if not isinstance(password, str):
+        raise APIError(
+            "Необходимо указать пароль"
+        )
 
     if len(password) < 6:
-        return jsonify({
-            "error": "Пароль должен содержать минимум 6 символов"
-        }), 400
+        raise APIError(
+            "Пароль должен содержать минимум 6 символов"
+        )
 
-    existing_user = User.query.filter_by(
-        email=email
-    ).first()
-
-    if existing_user is not None:
-        return jsonify({
-            "error": "Пользователь с такой почтой уже существует"
-        }), 409
-
-    user = User(email=email)
-    user.set_password(password)
-
-    db.session.add(user)
-    db.session.commit()
-
-    return jsonify({
-        "message": "Пользователь зарегистрирован",
-        "user": user.to_dict()
-    }), 201
+    return password
 
 
-@auth_bp.post("/login")
-def login():
-    data = request.get_json(silent=True)
+@routes.post("/auth/register")
+async def register(
+    request: web.Request,
+) -> web.Response:
+    data = await read_json(request)
 
-    if not isinstance(data, dict):
-        return jsonify({
-            "error": "Тело запроса должно содержать JSON"
-        }), 400
-
-    email = data.get("email")
-    password = data.get("password")
-
-    if not isinstance(email, str) or not isinstance(password, str):
-        return jsonify({
-            "error": "Необходимо указать почту и пароль"
-        }), 400
-
-    email = email.strip().lower()
-
-    user = User.query.filter_by(
-        email=email
-    ).first()
-
-    if user is None or not user.check_password(password):
-        return jsonify({
-            "error": "Неверная почта или пароль"
-        }), 401
-
-    access_token = create_access_token(
-        identity=str(user.id)
+    email = validate_email(
+        data.get("email")
     )
 
-    return jsonify({
-        "message": "Авторизация выполнена",
-        "access_token": access_token,
-        "user": user.to_dict()
-    })
+    password = validate_password(
+        data.get("password")
+    )
+
+    session_factory = request.app[
+        SESSION_FACTORY_KEY
+    ]
+
+    async with session_factory() as session:
+        existing_user = await session.scalar(
+            select(User).where(
+                User.email == email
+            )
+        )
+
+        if existing_user is not None:
+            raise APIError(
+                "Пользователь с такой почтой уже существует",
+                status=409,
+            )
+
+        user = User(
+            email=email,
+            password_hash=await hash_password(
+                password
+            ),
+        )
+
+        session.add(user)
+
+        try:
+            await session.commit()
+
+        except IntegrityError:
+            await session.rollback()
+
+            raise APIError(
+                "Пользователь с такой почтой уже существует",
+                status=409,
+            )
+
+        await session.refresh(user)
+
+    return json_response(
+        {
+            "message": "Пользователь зарегистрирован",
+            "user": {
+                "id": user.id,
+                "email": user.email,
+            },
+        },
+        status=201,
+    )
+
+
+@routes.post("/auth/login")
+async def login(
+    request: web.Request,
+) -> web.Response:
+    data = await read_json(request)
+
+    email = validate_email(
+        data.get("email")
+    )
+
+    password = data.get("password")
+
+    if not isinstance(password, str):
+        raise APIError(
+            "Необходимо указать почту и пароль"
+        )
+
+    session_factory = request.app[
+        SESSION_FACTORY_KEY
+    ]
+
+    async with session_factory() as session:
+        user = await session.scalar(
+            select(User).where(
+                User.email == email
+            )
+        )
+
+    if user is None:
+        raise APIError(
+            "Неверная почта или пароль",
+            status=401,
+        )
+
+    password_is_correct = await check_password(
+        password,
+        user.password_hash,
+    )
+
+    if not password_is_correct:
+        raise APIError(
+            "Неверная почта или пароль",
+            status=401,
+        )
+
+    config = request.app[CONFIG_KEY]
+
+    token = create_access_token(
+        user_id=user.id,
+        secret=config.jwt_secret,
+        expire_minutes=config.jwt_expire_minutes,
+    )
+
+    return json_response(
+        {
+            "message": "Авторизация выполнена",
+            "access_token": token,
+            "user": {
+                "id": user.id,
+                "email": user.email,
+            },
+        }
+    )
